@@ -1,0 +1,169 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <math.h>
+#include <string.h>
+
+#define NSIG 4
+#define POP 60
+#define GENS 200
+#define GMIN 10.0
+#define GMAX 60.0
+#define LOST 4.0
+#define TOURN 3
+#define PC 0.85
+#define PM 0.15
+#define ELITE 2
+#define SAT 1.0
+#define TPERIOD 0.25
+
+typedef struct {
+    double g[NSIG];
+    double wait;
+    double fit;
+} Chromosome;
+
+static const double flow[NSIG] = {0.18, 0.10, 0.25, 0.12};
+static const char *names[NSIG] = {"North-South", "East-West", "Main Avenue", "Ring Road"};
+
+double rnd(void)
+{
+    return (double)rand() / ((double)RAND_MAX + 1.0);
+}
+
+double rnd_range(double lo, double hi)
+{
+    return lo + (hi - lo) * rnd();
+}
+
+double clamp(double v)
+{
+    if (v < GMIN) return GMIN;
+    if (v > GMAX) return GMAX;
+    return v;
+}
+
+double avg_wait(const double *g)
+{
+    double cycle = 0.0, total = 0.0, vol = 0.0;
+    int i;
+    for (i = 0; i < NSIG; i++) cycle += g[i] + LOST;
+    for (i = 0; i < NSIG; i++) {
+        double lam = g[i] / cycle;
+        double x = flow[i] * cycle / (SAT * g[i]);
+        double xc = x > 1.0 ? 1.0 : x;
+        double d1 = 0.5 * cycle * (1.0 - lam) * (1.0 - lam) / (1.0 - xc * lam);
+        double cap = 3600.0 * SAT * lam;
+        double d2 = 900.0 * TPERIOD * ((x - 1.0) + sqrt((x - 1.0) * (x - 1.0) + 8.0 * 0.5 * x / (cap * TPERIOD)));
+        total += flow[i] * (d1 + d2);
+        vol += flow[i];
+    }
+    return total / vol;
+}
+
+void evaluate(Chromosome *c)
+{
+    c->wait = avg_wait(c->g);
+    c->fit = 1.0 / (1.0 + c->wait);
+}
+
+void init_individual(Chromosome *c)
+{
+    int i;
+    for (i = 0; i < NSIG; i++) c->g[i] = rnd_range(GMIN, GMAX);
+    evaluate(c);
+}
+
+int tournament(const Chromosome *pop)
+{
+    int best = rand() % POP, i;
+    for (i = 1; i < TOURN; i++) {
+        int k = rand() % POP;
+        if (pop[k].fit > pop[best].fit) best = k;
+    }
+    return best;
+}
+
+void crossover(const Chromosome *a, const Chromosome *b, Chromosome *c1, Chromosome *c2)
+{
+    int i;
+    *c1 = *a;
+    *c2 = *b;
+    if (rnd() < PC) {
+        for (i = 0; i < NSIG; i++) {
+            double alpha = rnd();
+            c1->g[i] = clamp(alpha * a->g[i] + (1.0 - alpha) * b->g[i]);
+            c2->g[i] = clamp(alpha * b->g[i] + (1.0 - alpha) * a->g[i]);
+        }
+    }
+}
+
+void mutate(Chromosome *c, int gen)
+{
+    int i;
+    double scale = (GMAX - GMIN) * 0.3 * (1.0 - (double)gen / GENS) + 1.0;
+    for (i = 0; i < NSIG; i++) {
+        if (rnd() < PM) c->g[i] = clamp(c->g[i] + rnd_range(-scale, scale));
+    }
+}
+
+int cmp(const void *a, const void *b)
+{
+    double fa = ((const Chromosome *)a)->fit;
+    double fb = ((const Chromosome *)b)->fit;
+    return (fa < fb) - (fa > fb);
+}
+
+void print_timing(const char *title, const double *g)
+{
+    int i;
+    double cycle = 0.0;
+    for (i = 0; i < NSIG; i++) cycle += g[i] + LOST;
+    printf("%s\n", title);
+    printf("%-14s %-16s %-14s %-12s\n", "Signal", "Flow (veh/s)", "Green (s)", "Red (s)");
+    for (i = 0; i < NSIG; i++)
+        printf("%-14s %-16.2f %-14.2f %-12.2f\n", names[i], flow[i], g[i], cycle - g[i]);
+    printf("Cycle length        : %.2f s\n", cycle);
+    printf("Average waiting time: %.2f s/vehicle\n\n", avg_wait(g));
+}
+
+int main(void)
+{
+    static Chromosome pop[POP], next[POP];
+    double initial[NSIG] = {30.0, 30.0, 30.0, 30.0};
+    double init_wait = avg_wait(initial);
+    int gen, i;
+
+    srand(2024);
+
+    for (i = 0; i < POP; i++) init_individual(&pop[i]);
+    qsort(pop, POP, sizeof(Chromosome), cmp);
+
+    for (gen = 0; gen < GENS; gen++) {
+        int n = 0;
+        for (i = 0; i < ELITE; i++) next[n++] = pop[i];
+        while (n < POP) {
+            Chromosome c1, c2;
+            int p1 = tournament(pop);
+            int p2 = tournament(pop);
+            crossover(&pop[p1], &pop[p2], &c1, &c2);
+            mutate(&c1, gen);
+            mutate(&c2, gen);
+            evaluate(&c1);
+            evaluate(&c2);
+            next[n++] = c1;
+            if (n < POP) next[n++] = c2;
+        }
+        memcpy(pop, next, sizeof(pop));
+        qsort(pop, POP, sizeof(Chromosome), cmp);
+        if (gen % 40 == 0 || gen == GENS - 1)
+            printf("Generation %3d | Best average waiting time: %.2f s\n", gen, pop[0].wait);
+    }
+    printf("\n");
+
+    print_timing("INITIAL SIGNAL TIMINGS", initial);
+    print_timing("OPTIMIZED SIGNAL TIMINGS", pop[0].g);
+
+    printf("Waiting time reduced from %.2f s to %.2f s\n", init_wait, pop[0].wait);
+    printf("Improvement: %.2f %%\n", 100.0 * (init_wait - pop[0].wait) / init_wait);
+    return 0;
+}
